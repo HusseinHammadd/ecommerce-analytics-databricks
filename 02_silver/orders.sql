@@ -20,5 +20,5 @@ SELECT
   delivered_to_customer_ts IS NOT NULL                              AS is_delivered,
   DATEDIFF(delivered_to_customer_ts, order_purchase_ts)             AS delivery_days,
   DATEDIFF(delivered_to_customer_ts, estimated_delivery_ts)         AS delivery_delay_days,
-  delivered_to_customer_ts > estimated_delivery_ts                  AS is_late
+  DATEDIFF(delivered_to_customer_ts, estimated_delivery_ts) > 0     AS is_late
 FROM typed;
