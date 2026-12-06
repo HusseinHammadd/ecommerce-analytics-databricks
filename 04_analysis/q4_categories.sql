@@ -5,7 +5,7 @@
 -- Finding: 18 of 74 categories (24%) generate 81% of revenue; top 7 generate 50%.
 --          computers has only 181 orders but avg item price R$1,098.
 
--- (WITH category_revenue AS (
+WITH category_revenue AS (
   SELECT COALESCE(p.category, 'unknown')  AS category,
          COUNT(DISTINCT f.order_id)       AS orders,
          COUNT(*)                         AS items,
@@ -20,7 +20,7 @@ SELECT *,
        ROUND(100.0 * revenue / SUM(revenue) OVER (), 2)                            AS pct_revenue,
        ROUND(100.0 * SUM(revenue) OVER (ORDER BY revenue DESC) / SUM(revenue) OVER (), 2) AS cum_pct_revenue
 FROM category_revenue
-ORDER BY revenue DESC;)
+ORDER BY revenue DESC;
 
 -- Q4b: Review score, one-star share and late rate by category (>= 500 orders)
 -- Finding: office_furniture is the outlier (3.64 avg, 17.2% one-star) without
@@ -28,7 +28,7 @@ ORDER BY revenue DESC;)
 --          but the 2nd-lowest rating (4.00), the biggest improvement opportunity.
 --          Across categories, late rate vs avg review correlation is -0.60.
 
--- (WITH order_category AS (
+WITH order_category AS (
   SELECT DISTINCT f.order_id,
          COALESCE(p.category, 'unknown') AS category
   FROM workspace.gold.fact_order_items f
@@ -47,4 +47,4 @@ WHERE o.is_delivered
   AND o.review_score IS NOT NULL
 GROUP BY oc.category
 HAVING COUNT(*) >= 500
-ORDER BY avg_review;)
+ORDER BY avg_review;
