@@ -1,0 +1,22 @@
+# Bundle config: defines the Olist lakehouse pipeline as code.
+# Deploy from the Databricks workspace (Git folder -> Deploy) or with the CLI:
+#   databricks bundle deploy && databricks bundle run olist_pipeline
+
+bundle:
+  name: olist_lakehouse
+
+include:
+  - resources/*.yml
+
+variables:
+  warehouse_id:
+    description: SQL warehouse that runs every SQL file in the pipeline
+    lookup:
+      warehouse: "Serverless Starter Warehouse"
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://dbc-73f099d5-5b17.cloud.databricks.com
