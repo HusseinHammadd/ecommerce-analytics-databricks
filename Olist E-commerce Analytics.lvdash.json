@@ -1,0 +1,1373 @@
+{
+  "datasets": [
+    {
+      "name": "7617a236",
+      "displayName": "orders",
+      "queryLines": [
+        "-- One row per order: the base for overview and delivery pages\r\n",
+        "WITH order_items AS (\r\n",
+        "  SELECT order_id,\r\n",
+        "         MIN(customer_id)    AS customer_id,\r\n",
+        "         SUM(price)          AS revenue,\r\n",
+        "         SUM(freight_value)  AS freight\r\n",
+        "  FROM workspace.gold.fact_order_items\r\n",
+        "  GROUP BY order_id\r\n",
+        ")\r\n",
+        "SELECT o.order_id,\r\n",
+        "       o.order_status,\r\n",
+        "       CASE WHEN o.is_late THEN 'Late' WHEN o.is_delivered THEN 'On time' END AS delivery_status,\r\n",
+        "       o.order_purchase_ts,\r\n",
+        "       DATE_TRUNC('MONTH', o.order_purchase_ts)            AS order_month,\r\n",
+        "       o.is_delivered,\r\n",
+        "       o.is_late,\r\n",
+        "       CASE WHEN o.delivery_delay_days <= -7 THEN '1. Early 7+ days'\r\n",
+        "       WHEN o.delivery_delay_days <= -1 THEN '2. Early 1-6 days'\r\n",
+        "       WHEN o.delivery_delay_days = 0 THEN '3. On due date'\r\n",
+        "       WHEN o.delivery_delay_days <= 3 THEN '4. Late 1-3 days'\r\n",
+        "       WHEN o.delivery_delay_days <= 7 THEN '5. Late 4-7 days'\r\n",
+        "       WHEN o.delivery_delay_days > 7 THEN '6. Late 8+ days' END AS delay_bucket,\r\n",
+        "       CASE WHEN o.review_score = 1 THEN 1 WHEN o.review_score IS NOT NULL THEN 0 END AS one_star_flag,\r\n",
+        "       CASE WHEN o.is_late THEN 1\r\n",
+        "            WHEN o.is_delivered THEN 0 END                 AS late_flag,\r\n",
+        "       o.delivery_delay_days,\r\n",
+        "       o.review_score,\r\n",
+        "       o.total_paid,\r\n",
+        "       o.main_payment_type,\r\n",
+        "       o.installments,\r\n",
+        "       i.revenue,\r\n",
+        "       i.freight,\r\n",
+        "       c.customer_unique_id,\r\n",
+        "       c.state                                             AS customer_state\r\n",
+        "FROM workspace.gold.dim_order o\r\n",
+        "LEFT JOIN order_items i               ON o.order_id    = i.order_id\r\n",
+        "LEFT JOIN workspace.gold.dim_customer c ON i.customer_id = c.customer_id;"
+      ]
+    },
+    {
+      "name": "f82f45e3",
+      "displayName": "categories",
+      "queryLines": [
+        "WITH order_category AS (\r\n",
+        "  SELECT DISTINCT\r\n",
+        "    f.order_id,\r\n",
+        "    p.category\r\n",
+        "  FROM\r\n",
+        "    workspace.gold.fact_order_items f\r\n",
+        "      JOIN workspace.gold.dim_product p\r\n",
+        "        ON f.product_id = p.product_id\r\n",
+        "),\r\n",
+        "revenue AS (\r\n",
+        "  SELECT\r\n",
+        "    p.category,\r\n",
+        "    COUNT(DISTINCT f.order_id) AS orders,\r\n",
+        "    SUM(f.price) AS revenue,\r\n",
+        "    AVG(f.price) AS avg_item_price\r\n",
+        "  FROM\r\n",
+        "    workspace.gold.fact_order_items f\r\n",
+        "      JOIN workspace.gold.dim_product p\r\n",
+        "        ON f.product_id = p.product_id\r\n",
+        "  GROUP BY\r\n",
+        "    p.category\r\n",
+        "),\r\n",
+        "quality AS (\r\n",
+        "  SELECT\r\n",
+        "    oc.category,\r\n",
+        "    AVG(o.review_score) AS avg_review,\r\n",
+        "    AVG(\r\n",
+        "      CASE\r\n",
+        "        WHEN o.review_score = 1 THEN 1\r\n",
+        "        WHEN o.review_score IS NOT NULL THEN 0\r\n",
+        "      END\r\n",
+        "    ) AS one_star_share,\r\n",
+        "    AVG(\r\n",
+        "      CASE\r\n",
+        "        WHEN o.is_late THEN 1\r\n",
+        "        ELSE 0\r\n",
+        "      END\r\n",
+        "    ) AS late_rate\r\n",
+        "  FROM\r\n",
+        "    order_category oc\r\n",
+        "      JOIN workspace.gold.dim_order o\r\n",
+        "        ON oc.order_id = o.order_id\r\n",
+        "  WHERE\r\n",
+        "    o.is_delivered\r\n",
+        "  GROUP BY\r\n",
+        "    oc.category\r\n",
+        ")\r\n",
+        "SELECT\r\n",
+        "  r.category,\r\n",
+        "  r.orders,\r\n",
+        "  r.revenue,\r\n",
+        "  r.avg_item_price,\r\n",
+        "  q.avg_review,\r\n",
+        "  q.one_star_share,\r\n",
+        "  q.late_rate,\r\n",
+        "  RANK() OVER (ORDER BY r.revenue DESC) AS revenue_rank,\r\n",
+        "  SUM(r.revenue) OVER (ORDER BY r.revenue DESC) / SUM(r.revenue) OVER () AS cum_revenue_share\r\n",
+        "FROM\r\n",
+        "  revenue r\r\n",
+        "    LEFT JOIN quality q\r\n",
+        "      ON r.category = q.category"
+      ]
+    },
+    {
+      "name": "95885ba5",
+      "displayName": "seller_deciles",
+      "queryLines": [
+        "WITH seller_revenue AS (\r\n",
+        "  SELECT\r\n",
+        "    seller_id,\r\n",
+        "    COUNT(DISTINCT order_id) AS orders,\r\n",
+        "    SUM(price) AS revenue\r\n",
+        "  FROM\r\n",
+        "    workspace.gold.fact_order_items\r\n",
+        "  GROUP BY\r\n",
+        "    seller_id\r\n",
+        "),\r\n",
+        "ranked AS (\r\n",
+        "  SELECT\r\n",
+        "    *,\r\n",
+        "    NTILE(10) OVER (ORDER BY revenue DESC) AS decile\r\n",
+        "  FROM\r\n",
+        "    seller_revenue\r\n",
+        ")\r\n",
+        "SELECT\r\n",
+        "  decile,\r\n",
+        "  CONCAT(CAST((decile - 1) * 10 AS STRING), '-', CAST(decile * 10 AS STRING), '%') AS seller_group,\r\n",
+        "  COUNT(*) AS sellers,\r\n",
+        "  AVG(orders) AS avg_orders_per_seller,\r\n",
+        "  SUM(revenue) AS revenue,\r\n",
+        "  SUM(revenue) / SUM(SUM(revenue)) OVER () AS revenue_share\r\n",
+        "FROM\r\n",
+        "  ranked\r\n",
+        "GROUP BY\r\n",
+        "  decile"
+      ]
+    },
+    {
+      "name": "07bb8d2e",
+      "displayName": "rfm_segments",
+      "queryLines": [
+        "SELECT\r\n",
+        "  CONCAT(CAST(segment_order AS STRING), '. ', segment) AS segment_label,\r\n",
+        "  customers,\r\n",
+        "  customers / SUM(customers) OVER () AS customer_share,\r\n",
+        "  money,\r\n",
+        "  money / SUM(money) OVER () AS money_share,\r\n",
+        "  avg_recency_days\r\n",
+        "FROM\r\n",
+        "  (\r\n",
+        "    SELECT\r\n",
+        "      segment,\r\n",
+        "      CASE segment\r\n",
+        "        WHEN 'Champions' THEN 1\r\n",
+        "        WHEN 'Loyal, slipping' THEN 2\r\n",
+        "        WHEN 'New big spenders' THEN 3\r\n",
+        "        WHEN 'New small spenders' THEN 4\r\n",
+        "        WHEN 'At-risk big spenders' THEN 5\r\n",
+        "        WHEN 'Hibernating' THEN 6\r\n",
+        "        ELSE 7\r\n",
+        "      END AS segment_order,\r\n",
+        "      COUNT(*) AS customers,\r\n",
+        "      SUM(monetary) AS money,\r\n",
+        "      AVG(recency_days) AS avg_recency_days\r\n",
+        "    FROM\r\n",
+        "      workspace.gold.customer_rfm\r\n",
+        "    GROUP BY\r\n",
+        "      segment\r\n",
+        "  )"
+      ]
+    },
+    {
+      "name": "057f7239",
+      "displayName": "installments",
+      "queryLines": [
+        "SELECT\r\n",
+        "  CASE\r\n",
+        "    WHEN installments <= 1 THEN '1. Paid in full'\r\n",
+        "    WHEN installments <= 3 THEN '2. 2-3'\r\n",
+        "    WHEN installments <= 6 THEN '3. 4-6'\r\n",
+        "    WHEN installments <= 9 THEN '4. 7-9'\r\n",
+        "    WHEN installments = 10 THEN '5. 10'\r\n",
+        "    ELSE '6. 11+'\r\n",
+        "  END AS installment_bucket,\r\n",
+        "  COUNT(*) AS orders,\r\n",
+        "  COUNT(*) / SUM(COUNT(*)) OVER () AS order_share,\r\n",
+        "  AVG(total_paid) AS avg_order_value,\r\n",
+        "  AVG(total_paid / GREATEST(installments, 1)) AS avg_monthly_payment\r\n",
+        "FROM\r\n",
+        "  workspace.gold.dim_order\r\n",
+        "WHERE\r\n",
+        "  main_payment_type = 'credit_card'\r\n",
+        "GROUP BY\r\n",
+        "  1"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "93d4d43a",
+      "displayName": "Overview",
+      "layout": [
+        {
+          "widget": {
+            "name": "total-orders",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "count(order_id)",
+                      "expression": "COUNT(`order_id`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Total orders",
+                  "fields": []
+                },
+                "description": {
+                  "value": "All order statuses, incl. canceled",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "count(order_id)"
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "6d7f85d9",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "sum(revenue)",
+                      "expression": "SUM(`revenue`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Revenue (BRL)",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Product price only, excl. freight",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(revenue)",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "03edd585",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "avg(review_score)",
+                      "expression": "AVG(`review_score`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Avg review",
+                  "fields": []
+                },
+                "description": {
+                  "value": "1-5 stars, orders with a review",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(review_score)"
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "a270cd0c",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "avg(late_flag)",
+                      "expression": "AVG(`late_flag`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Late delivery rate",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Delivered 1+ day after the estimate",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(late_flag)",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "orders-per-month-nov-2017-spike-black-friday",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "monthly(order_month)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `order_month`)"
+                    },
+                    {
+                      "name": "count(order_id)",
+                      "expression": "COUNT(`order_id`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Orders per month",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Jan 2017 - Aug 2018 (partial months at the data edges excluded). The Nov 2017 spike is Black Friday.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "monthly(order_month)",
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "count(order_id)",
+                  "displayName": "Orders",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "late-delivery-rate-per-month",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "monthly(order_month)",
+                      "expression": "DATE_TRUNC(\"MONTH\", `order_month`)"
+                    },
+                    {
+                      "name": "avg(late_flag)",
+                      "expression": "AVG(`late_flag`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Late delivery rate per month",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Share of delivered orders that arrived at least 1 day after the estimated date. Peaks: Nov 2017 (Black Friday) and Feb-Mar 2018.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "colors": [
+                  {
+                    "themeColorType": "visualizationColors",
+                    "position": 4
+                  }
+                ]
+              },
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "monthly(order_month)",
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "avg(late_flag)",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  },
+                  "displayName": "Late delivery rate",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 6,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "1ece3559",
+      "displayName": "Delivery & Satisfaction",
+      "layout": [
+        {
+          "widget": {
+            "name": "avg-review-by-delivery-timing",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "delay_bucket",
+                      "expression": "`delay_bucket`"
+                    },
+                    {
+                      "name": "avg(review_score)",
+                      "expression": "AVG(`review_score`)"
+                    }
+                  ],
+                  "filters": [
+                    {
+                      "expression": "`is_delivered` IN (TRUE)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Avg review by delivery timing",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Days between delivery and the estimated date. Reviews stay high until the due date, then drop with every extra day late.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "delay_bucket",
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "avg(review_score)",
+                  "displayName": "Avg review",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "label": {
+                  "show": true
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "one-star-share-by-delivery-timing-1",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "delay_bucket",
+                      "expression": "`delay_bucket`"
+                    },
+                    {
+                      "name": "avg(one_star_flag)",
+                      "expression": "AVG(`one_star_flag`)"
+                    }
+                  ],
+                  "filters": [
+                    {
+                      "expression": "`is_delivered` IN (TRUE)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "One-star share by delivery timing",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Share of reviews that are 1 star. It triples after just 1-3 days late, and 7 in 10 reviews are 1 star after 8+ days.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "colors": [
+                  {
+                    "themeColorType": "visualizationColors",
+                    "position": 4
+                  }
+                ]
+              },
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "delay_bucket",
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "avg(one_star_flag)",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  },
+                  "displayName": "One-star share",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "label": {
+                  "show": true
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "53c7b7db",
+      "displayName": "Global Filters",
+      "layout": [
+        {
+          "widget": {
+            "name": "e4fc1b16",
+            "queries": [
+              {
+                "name": "dashboards/01f1f32d7b4513ee9768123b57242189/datasets/01f1f330a6f91074a6b50f61ab6aff73_order_month",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "order_month",
+                      "expression": "`order_month`"
+                    },
+                    {
+                      "name": "order_month_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "selection": {
+                "defaultSelection": {
+                  "range": {
+                    "dataType": "DATETIME",
+                    "min": {
+                      "value": "2017-01-01T00:00:00.000"
+                    },
+                    "max": {
+                      "value": "2018-08-01T00:00:00.999"
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true
+              },
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "order_month",
+                    "queryName": "dashboards/01f1f32d7b4513ee9768123b57242189/datasets/01f1f330a6f91074a6b50f61ab6aff73_order_month"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 1,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "8ae340a4",
+      "displayName": "Products & Sellers",
+      "layout": [
+        {
+          "widget": {
+            "name": "top-15-categories-by-revenue",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "f82f45e3",
+                  "fields": [
+                    {
+                      "name": "sum(revenue)",
+                      "expression": "SUM(`revenue`)"
+                    },
+                    {
+                      "name": "category",
+                      "expression": "`category`"
+                    }
+                  ],
+                  "filters": [
+                    {
+                      "expression": "IN_RANGE(`revenue_rank`, NULL, 15)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Top 15 categories by revenue",
+                  "fields": []
+                },
+                "description": {
+                  "value": "All-time product revenue (excl. freight). 18 of 74 categories (24%) make 81% of revenue: a clear Pareto.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(revenue)",
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "BRL",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "y": {
+                  "fieldName": "category",
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "eb7642f4",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "f82f45e3",
+                  "fields": [
+                    {
+                      "name": "category",
+                      "expression": "`category`"
+                    },
+                    {
+                      "name": "late_rate",
+                      "expression": "`late_rate`"
+                    },
+                    {
+                      "name": "avg_review",
+                      "expression": "`avg_review`"
+                    }
+                  ],
+                  "filters": [
+                    {
+                      "expression": "IN_RANGE(`orders`, 500, NULL)"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Category quality: late rate vs avg review",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Categories with 500+ orders; hover a dot for its name. Later categories rate lower (corr -0.60). Outlier bottom-right: office\\_furniture (3.64, 17% one-star).",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "scatter",
+              "encodings": {
+                "x": {
+                  "fieldName": "late_rate",
+                  "axis": {
+                    "title": "Late delivery rate"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "y": {
+                  "fieldName": "avg_review",
+                  "axis": {
+                    "title": "Avg review"
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "extra": [
+                  {
+                    "fieldName": "category"
+                  }
+                ]
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "seller-revenue-concentration",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "95885ba5",
+                  "fields": [
+                    {
+                      "name": "seller_group",
+                      "expression": "`seller_group`"
+                    },
+                    {
+                      "name": "sum(revenue_share)",
+                      "expression": "SUM(`revenue_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Seller revenue concentration",
+                  "fields": []
+                },
+                "description": {
+                  "value": "3,095 sellers in 10 equal groups by revenue (all-time). The top 10% (310 sellers) bring 67.6% of revenue; the bottom half brings only 3.2%.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "seller_group",
+                  "axis": {
+                    "title": "Sellers ranked by revenue (top 10% first)"
+                  },
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(revenue_share)",
+                  "axis": {
+                    "title": "Share of revenue"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "label": {
+                  "show": true
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 6,
+            "width": 8,
+            "height": 7
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "1ae7b40d",
+      "displayName": "Customers & Payments",
+      "layout": [
+        {
+          "widget": {
+            "name": "rfm-segments-share-customers-vs-money",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "07bb8d2e",
+                  "fields": [
+                    {
+                      "name": "segment_label",
+                      "expression": "`segment_label`"
+                    },
+                    {
+                      "name": "sum(customer_share)",
+                      "expression": "SUM(`customer_share`)"
+                    },
+                    {
+                      "name": "sum(money_share)",
+                      "expression": "SUM(`money_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "RFM segments: share of customers vs share of money",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Big spenders (new + at-risk) are 30% of customers but 55% of money. Repeat customers (Champions + Loyal) are only 3%. Priorities: get New big spenders to a 2nd order; win back At-risk big spenders.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "layout": "group"
+              },
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "segment_label",
+                  "axis": {
+                    "hideTitle": true,
+                    "labelAngle": 45
+                  },
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "sum(customer_share)",
+                      "displayName": "Share of customers"
+                    },
+                    {
+                      "fieldName": "sum(money_share)",
+                      "displayName": "Share of money"
+                    }
+                  ],
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "how-customers-pay",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "7617a236",
+                  "fields": [
+                    {
+                      "name": "countdistinct(order_id)",
+                      "expression": "COUNT(DISTINCT `order_id`)"
+                    },
+                    {
+                      "name": "main_payment_type",
+                      "expression": "`main_payment_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "How customers pay",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Share of orders by main payment method. Credit card covers 3 in 4 orders; boleto (a cash payment slip) about 1 in 5.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "pie",
+              "encodings": {
+                "angle": {
+                  "fieldName": "countdistinct(order_id)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Orders"
+                },
+                "color": {
+                  "fieldName": "main_payment_type",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "label": {
+                  "show": true
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "installments-bigger-orders-same-monthly-payment",
+            "queries": [
+              {
+                "name": "combo_primary_1",
+                "query": {
+                  "datasetName": "057f7239",
+                  "fields": [
+                    {
+                      "name": "installment_bucket",
+                      "expression": "`installment_bucket`"
+                    },
+                    {
+                      "name": "sum(avg_order_value)",
+                      "expression": "SUM(`avg_order_value`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "combo_primary_2",
+                "query": {
+                  "datasetName": "057f7239",
+                  "fields": [
+                    {
+                      "name": "installment_bucket",
+                      "expression": "`installment_bucket`"
+                    },
+                    {
+                      "name": "sum(avg_monthly_payment)",
+                      "expression": "SUM(`avg_monthly_payment`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Installments: bigger orders, same monthly payment",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Credit card orders (all-time) by number of installments. Order value rises \\~4x from paying in full to 10 installments, while the monthly payment stays around R$35-57: customers budget by the monthly amount.",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "combo",
+              "encodings": {
+                "x": {
+                  "fieldName": "installment_bucket",
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "layers": [
+                    {
+                      "visual": "bar",
+                      "encodings": {
+                        "value": {
+                          "fields": [
+                            {
+                              "fieldName": "sum(avg_order_value)",
+                              "displayName": "Avg order value (R$)"
+                            }
+                          ]
+                        },
+                        "label": {
+                          "show": true
+                        }
+                      },
+                      "queryName": "combo_primary_1"
+                    },
+                    {
+                      "visual": "line",
+                      "encodings": {
+                        "value": {
+                          "fields": [
+                            {
+                              "fieldName": "sum(avg_monthly_payment)",
+                              "displayName": "Avg monthly payment (R$)"
+                            }
+                          ]
+                        },
+                        "label": {
+                          "show": true
+                        }
+                      },
+                      "queryName": "combo_primary_2"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 6,
+            "width": 8,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "applyModeEnabled": false
+  }
+}
