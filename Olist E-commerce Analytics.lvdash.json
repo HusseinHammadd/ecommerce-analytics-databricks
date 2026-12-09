@@ -202,6 +202,86 @@
         "GROUP BY\r\n",
         "  1"
       ]
+    },
+    {
+      "name": "375ed2ad",
+      "displayName": "complaint_reasons",
+      "queryLines": [
+        "SELECT\r\n",
+        "  CASE reason\r\n",
+        "    WHEN 'not_received' THEN 'Not received'\r\n",
+        "    WHEN 'wrong_or_missing_item' THEN 'Wrong or missing item'\r\n",
+        "    WHEN 'defective_or_poor_quality' THEN 'Defective or poor quality'\r\n",
+        "    WHEN 'not_as_described' THEN 'Not as described'\r\n",
+        "    WHEN 'late_delivery' THEN 'Late delivery'\r\n",
+        "    WHEN 'seller_or_support' THEN 'Seller or support'\r\n",
+        "    WHEN 'no_complaint' THEN 'No real complaint'\r\n",
+        "    ELSE 'Other'\r\n",
+        "  END AS reason_label,\r\n",
+        "  CASE\r\n",
+        "    WHEN reason IN ('not_received', 'late_delivery') THEN 'Delivery'\r\n",
+        "    WHEN\r\n",
+        "      reason IN ('wrong_or_missing_item', 'defective_or_poor_quality', 'not_as_described')\r\n",
+        "    THEN\r\n",
+        "      'Product or order'\r\n",
+        "    ELSE 'Service or other'\r\n",
+        "  END AS reason_group,\r\n",
+        "  COUNT(*) AS reviews,\r\n",
+        "  COUNT(*) / SUM(COUNT(*)) OVER () AS share\r\n",
+        "FROM\r\n",
+        "  workspace.gold.review_reasons\r\n",
+        "GROUP BY\r\n",
+        "  ALL"
+      ]
+    },
+    {
+      "name": "2aba8b64",
+      "displayName": "not_received_timing",
+      "queryLines": [
+        "SELECT\r\n",
+        "  CASE\r\n",
+        "    WHEN o.delivered_to_customer_ts IS NULL THEN '1. Never delivered'\r\n",
+        "    WHEN\r\n",
+        "      CAST(r.review_answered_ts AS DATE) <= DATE_ADD(CAST(o.delivered_to_customer_ts AS DATE), 1)\r\n",
+        "    THEN\r\n",
+        "      '2. Wrote before or around arrival'\r\n",
+        "    ELSE '3. Wrote 2+ days after marked delivered'\r\n",
+        "  END AS situation,\r\n",
+        "  COUNT(DISTINCT o.order_id) AS orders,\r\n",
+        "  COUNT(DISTINCT o.order_id) / SUM(COUNT(DISTINCT o.order_id)) OVER () AS share\r\n",
+        "FROM\r\n",
+        "  workspace.gold.review_reasons rr\r\n",
+        "    JOIN workspace.silver.order_reviews r\r\n",
+        "      ON rr.review_id = r.review_id\r\n",
+        "    JOIN workspace.silver.orders o\r\n",
+        "      ON r.order_id = o.order_id\r\n",
+        "WHERE\r\n",
+        "  rr.reason = 'not_received'\r\n",
+        "GROUP BY\r\n",
+        "  1"
+      ]
+    },
+    {
+      "name": "9ddcf378",
+      "displayName": "review_examples",
+      "queryLines": [
+        "SELECT\r\n",
+        "  CASE reason\r\n",
+        "    WHEN 'not_received' THEN 'Not received'\r\n",
+        "    WHEN 'wrong_or_missing_item' THEN 'Wrong or missing item'\r\n",
+        "    WHEN 'defective_or_poor_quality' THEN 'Defective or poor quality'\r\n",
+        "    WHEN 'not_as_described' THEN 'Not as described'\r\n",
+        "    WHEN 'late_delivery' THEN 'Late delivery'\r\n",
+        "    WHEN 'seller_or_support' THEN 'Seller or support'\r\n",
+        "    WHEN 'no_complaint' THEN 'No real complaint'\r\n",
+        "    ELSE 'Other'\r\n",
+        "  END AS reason_label,\r\n",
+        "  review_score AS stars,\r\n",
+        "  comment_en AS review_in_english,\r\n",
+        "  comment_pt AS original_portuguese\r\n",
+        "FROM\r\n",
+        "  workspace.gold.review_reasons"
+      ]
     }
   ],
   "pages": [
@@ -1356,6 +1436,299 @@
             "x": 2,
             "y": 6,
             "width": 8,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "20d3dde6",
+      "displayName": "Why Customers Complain (AI)",
+      "layout": [
+        {
+          "widget": {
+            "name": "what-1-2-star-reviews-complain-about",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "375ed2ad",
+                  "fields": [
+                    {
+                      "name": "reason_group",
+                      "expression": "`reason_group`"
+                    },
+                    {
+                      "name": "sum(share)",
+                      "expression": "SUM(`share`)"
+                    },
+                    {
+                      "name": "reason_label",
+                      "expression": "`reason_label`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "What 1-2 star reviews complain about",
+                  "fields": []
+                },
+                "description": {
+                  "value": "10,759 review comments classified by an LLM (ai\\_query, 92% correct on a 50-review holdout). Half of the complaints are about the product or the order itself, not delivery: 1 in 4 is a wrong or missing item.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(share)",
+                  "axis": {
+                    "title": "Share of complaints"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "y": {
+                  "fieldName": "reason_label",
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "reason_group",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Service or other",
+                        "color": {
+                          "themeColorType": "visualizationColors",
+                          "position": 9
+                        }
+                      }
+                    ]
+                  }
+                },
+                "label": {
+                  "show": true
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 6,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "not-received-complaints-vs-delivery-date",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2aba8b64",
+                  "fields": [
+                    {
+                      "name": "situation",
+                      "expression": "`situation`"
+                    },
+                    {
+                      "name": "sum(share)",
+                      "expression": "SUM(`share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "\"Not received\" complaints vs the delivery date",
+                  "fields": []
+                },
+                "description": {
+                  "value": "When customers who wrote 'not received' answered the review, compared to the delivery date in the data. Red: 589 wrote it 2+ days AFTER the order was marked delivered. Candidates for lost parcels or false delivery scans, worth an audit.",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(share)",
+                  "axis": {
+                    "title": "Share of 3,452 'not received' orders"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "y": {
+                  "fieldName": "situation",
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "color": {
+                  "fieldName": "situation",
+                  "legend": {
+                    "hide": true
+                  },
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "1. Never delivered",
+                        "color": {
+                          "themeColorType": "visualizationColors",
+                          "position": 9
+                        }
+                      },
+                      {
+                        "value": "2. Wrote before or around arrival",
+                        "color": {
+                          "themeColorType": "visualizationColors",
+                          "position": 9
+                        }
+                      },
+                      {
+                        "value": "3. Wrote 2+ days after marked delivered",
+                        "color": {
+                          "themeColorType": "visualizationColors",
+                          "position": 4
+                        }
+                      }
+                    ]
+                  }
+                },
+                "label": {
+                  "show": true
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "read-reviews-ai-translation-label",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "9ddcf378",
+                  "fields": [
+                    {
+                      "name": "reason_label",
+                      "expression": "`reason_label`"
+                    },
+                    {
+                      "name": "stars",
+                      "expression": "`stars`"
+                    },
+                    {
+                      "name": "review_in_english",
+                      "expression": "`review_in_english`"
+                    },
+                    {
+                      "name": "original_portuguese",
+                      "expression": "`original_portuguese`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Read the reviews: AI translation and label",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Every 1-2 star review with a comment, with the reason and English translation the model produced. Click the reason\\_label header to sort by reason.",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "reason_label"
+                  },
+                  {
+                    "fieldName": "stars"
+                  },
+                  {
+                    "fieldName": "review_in_english"
+                  },
+                  {
+                    "fieldName": "original_portuguese"
+                  }
+                ]
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 13,
+            "width": 6,
             "height": 6
           }
         }
