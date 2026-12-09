@@ -82,7 +82,7 @@ erDiagram
 
 `dim_order` holds one review and one payment summary per order, so most dashboard questions don't need to touch the item level at all. `customer_rfm` sits beside the star: one row per real customer with recency, frequency, monetary value and a segment.
 
-All gold tables and columns have comments in Unity Catalog, so the descriptions show up in Catalog Explorer and in Genie.
+All gold tables and columns have comments in Unity Catalog, so the descriptions show up in Catalog Explorer.
 
 ## Things the data got wrong (and what I did)
 
@@ -103,7 +103,7 @@ The pipeline is a Lakeflow job defined in [`resources/olist_pipeline.job.yml`](r
 
 A few things this shows:
 
-- The 9 bronze loads run in parallel and take most of the time (20-60s each, mostly reading CSVs).
+- The 9 bronze loads run in parallel and take most of the time (20-60s each).
 - Silver and gold tasks take 3-6 seconds each, and each one starts as soon as its own inputs are ready.
 - `gold_table_comments` runs last because `CREATE OR REPLACE TABLE` drops comments. It's slow (about 45s) because it's 65 separate `ALTER`/`COMMENT` statements.
 - The whole rebuild takes about 2 minutes.
@@ -149,4 +149,4 @@ Four pages with a shared date filter: overview, delivery and satisfaction, produ
 
 - **Incremental loads.** Every run rebuilds every table with `CREATE OR REPLACE`. That's fine for a static dataset; with daily data I'd switch bronze to Auto Loader and silver/gold to `MERGE`.
 - **Data quality checks in the job.** The issues above were found by me poking at the data. They should be assertions that fail the run (row counts, unique keys, no orphan foreign keys).
-- **Batch the comments.** Merging them into the table DDL would cut the 45s step to almost nothing.
+- **Batch the comments.** Putting them in the table DDL instead of 65 separate statements would remove most of that 45s step.
