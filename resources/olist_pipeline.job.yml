@@ -234,6 +234,16 @@ resources:
               path: ../03_gold/customer_rfm.sql
               source: WORKSPACE
 
+        # Incremental LLM step: only classifies reviews it has not seen before.
+        - task_key: gold_review_reasons
+          depends_on:
+            - task_key: silver_order_reviews
+          sql_task:
+            warehouse_id: ${var.warehouse_id}
+            file:
+              path: ../03_gold/review_reasons.sql
+              source: WORKSPACE
+
         - task_key: gold_table_comments
           depends_on:
             - task_key: gold_dim_customer
