@@ -178,7 +178,7 @@ I saved the six questions as a benchmark, each with its ground-truth SQL, so any
 2. Run `00_setup/schemas_and_volume.sql` in the SQL editor.
 3. Download the CSVs from [Kaggle](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) and upload them to `/Volumes/workspace/bronze/raw_files/`.
 4. Add this repo as a Git folder (*Create → Git folder*).
-5. Open `databricks.yml`, click **Deploy**, then run `olist_lakehouse_pipeline`. From a terminal:
+5. In `databricks.yml`, change `workspace.host` to your own workspace URL. Then click **Deploy**, then run `olist_lakehouse_pipeline`. From a terminal:
    ```bash
    databricks bundle deploy -t dev
    databricks bundle run olist_pipeline -t dev
@@ -189,7 +189,7 @@ The first run classifies about 10.8k reviews with the LLM and takes around 10 mi
 
 ## What I'd change next
 
-- **Incremental loads.** Every run rebuilds every table with `CREATE OR REPLACE`. That's fine for a static dataset; with daily data I'd switch bronze to Auto Loader and silver/gold to `MERGE`.
+- **Incremental loads everywhere.** Apart from `review_reasons`, every run rebuilds every table with `CREATE OR REPLACE`. That's fine for a static dataset; with daily data I'd switch bronze to Auto Loader and silver/gold to `MERGE`.
 - **Data quality checks in the job.** The issues above were found by me poking at the data. They should be assertions that fail the run (row counts, unique keys, no orphan foreign keys).
 - **Batch the comments.** Putting them in the table DDL instead of 65 separate statements would remove most of that 45s step.
 - **A bigger labeled sample for the LLM.** 50 holdout reviews leave a wide range on the accuracy. A few hundred labeled reviews would also show which reasons the model confuses with each other.
