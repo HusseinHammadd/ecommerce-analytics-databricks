@@ -1,6 +1,6 @@
 # Olist e-commerce lakehouse on Databricks
 
-I built this to learn data engineering on Databricks end to end, using a real, messy dataset instead of a tutorial one. It takes the [Olist Brazilian E-Commerce](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) data (about 99k orders from 2016-2018, spread over 9 CSV files) and turns it into a star schema, a scheduled job and a dashboard.
+I built this to learn data engineering on Databricks end to end, using a real, messy dataset instead of a tutorial one. It takes the [Olist Brazilian E-Commerce](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) data (about 99k orders from 2016-2018, spread over 9 CSV files) and turns it into a star schema, a scheduled job and a dashboard. An LLM step inside the pipeline reads the customers' complaints, and a Genie agent answers questions about the data in plain English.
 
 Everything is SQL, running on Databricks Free Edition with Unity Catalog.
 
@@ -13,8 +13,12 @@ flowchart LR
     csv[9 CSVs in a UC volume] --> bronze[bronze: 9 raw tables]
     bronze --> silver[silver: 9 cleaned tables]
     silver --> gold[gold: star schema + customer_rfm]
+    silver --> llm[gold.review_reasons: ai_query reads review text]
     gold --> dash[AI/BI dashboard]
-    gold --> sql[analysis queries Q1-Q7]
+    llm --> dash
+    gold --> sql[analysis queries Q1-Q8]
+    gold --> genie[Genie agent]
+    llm --> genie
 ```
 
 | Folder | Contents |
@@ -22,9 +26,9 @@ flowchart LR
 | `00_setup/` | Creates the `bronze`, `silver`, `gold` schemas and the `raw_files` volume |
 | `01_bronze/` | One table per CSV, loaded with `read_files()`, plus `source_file` and `ingested_at` |
 | `02_silver/` | Typing, trimming, deduplication, and delivery metrics on orders |
-| `03_gold/` | Fact and dimension tables, an RFM table, and table/column comments |
-| `04_analysis/` | Seven business questions. Each file starts with the answer I got |
-| `resources/` | The job definition (26 tasks) |
+| `03_gold/` | Fact and dimension tables, an RFM table, the LLM complaint table, and table/column comments |
+| `04_analysis/` | Eight business questions. Each file starts with the answer I got |
+| `resources/` | The job definition (27 tasks) |
 | `databricks.yml` | Bundle config used to deploy the job |
 | `Olist E-commerce Analytics.lvdash.json` | The dashboard |
 
@@ -80,7 +84,7 @@ erDiagram
     }
 ```
 
-`dim_order` holds one review and one payment summary per order, so most dashboard questions don't need to touch the item level at all. `customer_rfm` sits beside the star: one row per real customer with recency, frequency, monetary value and a segment.
+`dim_order` holds one review and one payment summary per order, so most dashboard questions don't need to touch the item level at all. `customer_rfm` sits beside the star: one row per real customer with recency, frequency, monetary value and a segment. `review_reasons` also sits beside it: one row per unhappy review with the complaint reason (more on that below).
 
 All gold tables and columns have comments in Unity Catalog, so the descriptions show up in Catalog Explorer.
 
@@ -105,10 +109,28 @@ A few things this shows:
 
 - The 9 bronze loads run in parallel and take most of the time (20-60s each).
 - Silver and gold tasks take 3-6 seconds each, and each one starts as soon as its own inputs are ready.
+- `gold_review_reasons` only waits for the reviews, so it runs early. It takes 12 seconds because there were no new reviews to send to the model (see the next section).
 - `gold_table_comments` runs last because `CREATE OR REPLACE TABLE` drops comments. It's slow (about 45s) because it's 65 separate `ALTER`/`COMMENT` statements.
 - The whole rebuild takes about 2 minutes.
 
 The warehouse is looked up by name instead of hard-coding its ID, and the job emails me on failure.
+
+## Reading the complaints with an LLM
+
+Stars tell you a customer is unhappy, not why. The why is in the text: 10,759 comments on 1-2 star reviews, in Portuguese, about 68 characters each. Nobody is going to read those by hand.
+
+[`03_gold/review_reasons.sql`](03_gold/review_reasons.sql) sends each comment to Llama 3.3 70B with `ai_query`, from plain SQL. The model returns one reason from a fixed list of eight, plus an English translation. A fixed list matters: it turns free text into a column I can `GROUP BY` and chart.
+
+How I checked it:
+
+- **Wrote the prompt on 50 reviews.** I read every English translation and marked the label right or wrong. The first version got 47 of 50. Two of the misses were the same pattern: the customer complained about the product *and* the support, and the model picked support. The third mixed up "late" with "never arrived". Priority rules and sharper definitions fixed those.
+- **Fixed temperature at 0**, so the same review always gets the same label, and any difference between two prompt versions comes from the prompt, not from chance.
+- **Froze the prompt and tested it on 50 reviews it had never seen: 46 of 50 (92%).** The misses were rare or vague ("very bad!", "no longer interested"). With only 50 reviews the real accuracy is somewhere around 81-97%, so I treat the labels as estimates.
+- **Checked the labels against the order data**, which the model never saw. Product complaints (wrong item, defective, not as described) were late only 3-4% of the time, below the platform's ~7%. Reviews labeled `late_delivery` were actually late 61% of the time. The labels line up with what happened.
+
+I had also asked the model whether each review mentioned a delay, then dropped it. `dim_order` already knows which orders were late, and the model got confused by sentences like "my daughter was late". I don't ask the model for anything the data already knows.
+
+Unlike every other table, this one is **incremental**: `CREATE TABLE IF NOT EXISTS` plus a `MERGE` that only sends reviews the table doesn't have yet. The first run took about 10 minutes, in batches. Every run since takes 12 seconds and calls the model zero times. Each row stores the model name and a `prompt_version`, so if the prompt changes I know exactly which rows to redo.
 
 ## What the data says
 
@@ -121,16 +143,34 @@ The warehouse is looked up by name instead of hard-coding its ID, and the job em
 | How concentrated are sellers? | The top 10% of sellers bring 67.6% of revenue; the bottom half brings 3.2%. Big sellers aren't better or worse rated than small ones. |
 | How do people pay? | Credit card on 75% of orders. With 10 installments, the average order is about 4x bigger (R$419 vs R$101), but the monthly payment stays around R$35-57. |
 | Who are the valuable customers? | New and at-risk big spenders are 30% of customers and 55% of the money. Getting them to a second order is the obvious lever. |
+| What do unhappy customers complain about? | Half (49%) is the product or the order itself: wrong or missing item 24%, defective 15%, not as described 11%. Delivery is 40%: never arrived 32%, late 8%. One complaint in four is a wrong or missing item, which is the seller's packing, not the courier. |
+| Do "not received" complaints match the data? | Of 3,452 such orders, 954 were never delivered and 1,909 were reviewed before or around the delivery date. But 589 customers wrote "not received" 2+ days *after* the order was marked delivered. Those are candidates for lost parcels or false delivery scans: worth an audit, not proof. |
 
 The queries are in [`04_analysis/`](04_analysis).
 
 ## Dashboard
 
-Four pages with a shared date filter: overview, delivery and satisfaction, products and sellers, customers and payments.
+Five pages with a shared date filter: overview, delivery and satisfaction, products and sellers, customers and payments, and why customers complain.
 
 ![Delivery and satisfaction page](docs/images/02_delivery_satisfaction.png)
 ![Products and sellers page](docs/images/03_products_sellers.png)
 ![Customers and payments page](docs/images/04_customers_payments.png)
+![Why customers complain page](docs/images/05_why_customers_complain.png)
+
+The last page also has a table of every unhappy review with its label, the English translation and the original Portuguese, so anyone can read the reviews and judge the model for themselves.
+
+## Asking questions in plain English (Genie)
+
+I set up a Genie agent on the gold tables, plus `silver.order_reviews` (the only link from `review_reasons` to orders). It has:
+
+- **Instructions for the traps in this data:** count people with `customer_unique_id`, revenue is `SUM(price)` without freight, late rates only over delivered orders, and complaint reasons are LLM estimates.
+- **Four example queries** for the calculations that are easy to get wrong.
+
+Then I tested it with six questions I already knew the answers to. Five were right the first time. The sixth (lowest-rated category) named the right category but said 3.49 instead of 3.64: it averaged over review rows instead of once per order, so some orders counted more than once. One instruction and one example fixed it.
+
+I saved the six questions as a benchmark, each with its ground-truth SQL, so any future change to the agent can be re-tested in one click. The latest run is 6 of 6:
+
+![Genie benchmark run, 6 of 6 correct](docs/images/06_genie_benchmark.png)
 
 ## Running it yourself
 
@@ -145,8 +185,12 @@ Four pages with a shared date filter: overview, delivery and satisfaction, produ
    ```
 6. Open the `.lvdash.json` file and publish the dashboard.
 
+The first run classifies about 10.8k reviews with the LLM and takes around 10 minutes longer. After that, runs take about 2 minutes. The Genie agent isn't in the repo yet, so it has to be set up by hand.
+
 ## What I'd change next
 
 - **Incremental loads.** Every run rebuilds every table with `CREATE OR REPLACE`. That's fine for a static dataset; with daily data I'd switch bronze to Auto Loader and silver/gold to `MERGE`.
 - **Data quality checks in the job.** The issues above were found by me poking at the data. They should be assertions that fail the run (row counts, unique keys, no orphan foreign keys).
 - **Batch the comments.** Putting them in the table DDL instead of 65 separate statements would remove most of that 45s step.
+- **A bigger labeled sample for the LLM.** 50 holdout reviews leave a wide range on the accuracy. A few hundred labeled reviews would also show which reasons the model confuses with each other.
+- **Keep the Genie agent in the repo.** Right now it's configured by hand. It can be exported as JSON and deployed with the bundle, like the job.
